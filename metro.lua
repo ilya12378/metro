@@ -14,7 +14,7 @@ if env.JaxMetroAuto and type(env.JaxMetroAuto.close) == "function" then env.JaxM
 local app = {
     running = false, paused = false, armed = false, closed = false, busy = false,
     features = { build = true, stations = true, fill = true, trains = true, guide = true, words = true, windows = true },
-    due = {}, rowStatus = {}, log = {}, operations = 0, trips = 0,
+    due = {}, rowStatus = {}, log = {}, operations = 0, trips = 0, checks = 0,
     title = "ГОТОВ К ЗАПУСКУ", message = "Выбери функции и нажми «Запустить».",
     color = Color3.fromRGB(89, 157, 255), generation = 0, popups = 0, idlePulses = 0,
 }
@@ -155,7 +155,8 @@ local function refresh()
         row.toggle.BackgroundColor3 = on and Color3.fromRGB(35, 107, 81) or C.line
         row.detail.Text = app.rowStatus[key] or row.setting.desc
     end
-    stats.Text = "Успешных операций: " .. app.operations .. "   ·   Начато поездок: " .. app.trips
+    stats.Text = "Успешных операций: " .. app.operations .. " · Начато поездок: " .. app.trips
+        .. " · Проверок пройдено: " .. app.checks
     logLabel.Text = table.concat({ app.log[1] or "", app.log[2] or "", app.log[3] or "" }, "\n")
     startButton.Text = not app.running and "Запустить" or (app.paused and "Продолжить" or "Пауза")
     idleLabel.TextColor3 = app.idleError and C.red or C.muted
@@ -317,6 +318,7 @@ local function fillVisibleWords()
         end
         if check.submitted and not check.modal.Parent and context and not context.client.mcBusy then
             pendingCheck = nil
+            app.checks = app.checks + 1
             app.running, app.paused = true, false
             app.generation = app.generation + 1
             app.rowStatus.words = "Проверка пройдена · автофарм продолжен"
@@ -467,6 +469,29 @@ local function closeCompletionPopup()
     app.rowStatus.windows = "Нажата «Закрыть» · окон: " .. app.popups
     note("Закрыто уведомление о завершении линии.")
 end
+local function bulkResponseStatus(setting, code)
+    if code == "err_build_bulk_none" then
+        local allBuilt = context and #context.city.Segments > 0
+        if allBuilt then
+            for i in ipairs(context.city.Segments) do
+                if not context.profile.built[i] then allBuilt = false; break end
+            end
+        end
+        return allBuilt and "Все перегоны построены" or "Сейчас нет доступных перегонов для постройки"
+    elseif code == "err_funds" then
+        return "Недостаточно денег · жду доход"
+    elseif code == "err_train_max" then
+        return "Все поезда улучшены до MAX"
+    elseif code == "err_bulk_none" then
+        if setting.key == "fill" then return "Свободных мест для поездов нет" end
+        if setting.key == "trains" then return "Нет доступных улучшений поездов" end
+        if setting.key == "stations" then return "Нет доступных улучшений станций" end
+        return "Нет доступных действий"
+    elseif code == "err_mc" then
+        return "Ожидание проверки игрока"
+    end
+    return "Ожидание · " .. code
+end
 local function invoke(setting)
     local remotes = RS:FindFirstChild("MetroRemotes")
     local request = remotes and remotes:FindFirstChild("Request")
@@ -485,8 +510,8 @@ local function invoke(setting)
     else
         local code = type(response) == "table" and response[1] or response
         code = tostring(code or "нет результата")
-        app.rowStatus[setting.key] = "Ожидание · " .. code
-        note(setting.title .. ": " .. code)
+        app.rowStatus[setting.key] = bulkResponseStatus(setting, code)
+        note(setting.title .. ": " .. app.rowStatus[setting.key] .. " [" .. code .. "]")
         if code == "err_mc" then
             manualCheck()
             if type(context.client.mcOpen) == "function" then
