@@ -16,7 +16,7 @@ local app = {
     features = { build = true, stations = true, fill = true, trains = true, guide = true, words = true, windows = true },
     due = {}, rowStatus = {}, log = {}, operations = 0, trips = 0,
     title = "ГОТОВ К ЗАПУСКУ", message = "Выбери функции и нажми «Запустить».",
-    color = Color3.fromRGB(89, 157, 255), generation = 0, popups = 0,
+    color = Color3.fromRGB(89, 157, 255), generation = 0, popups = 0, idlePulses = 0,
 }
 env.JaxMetroAuto = app
 local logName = "metro-autofarm-" .. tostring(os.time()) .. ".txt"
@@ -82,7 +82,7 @@ local gui = make("ScreenGui", pg, {
     Name = "JaxMetroAuto", ResetOnSpawn = false, IgnoreGuiInset = true,
     DisplayOrder = 10003, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 })
-local W, H, HEAD = 560, 676, 64
+local W, H, HEAD = 560, 696, 64
 local root = make("Frame", gui, {
     Position = UDim2.fromOffset(35, 110), Size = UDim2.fromOffset(W, H),
     BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ClipsDescendants = true,
@@ -140,6 +140,7 @@ local startButton = button(body, "Запустить", 16, 546, 174, 42, C.blue)
 local stopButton = button(body, "Стоп", 198, 546, 126, 42, Color3.fromRGB(111, 53, 65))
 local copyButton = button(body, "Скопировать журнал", 332, 546, 212, 42)
 label(body, "Проверка подтверждается автоматически · при ошибке автофарм остаётся на паузе.", 16, 592, 528, 16, 10, C.muted)
+local idleLabel = label(body, "", 16, 612, 528, 16, 10, C.muted)
 
 local function refresh()
     if app.closed then return end
@@ -157,6 +158,11 @@ local function refresh()
     stats.Text = "Успешных операций: " .. app.operations .. "   ·   Начато поездок: " .. app.trips
     logLabel.Text = table.concat({ app.log[1] or "", app.log[2] or "", app.log[3] or "" }, "\n")
     startButton.Text = not app.running and "Запустить" or (app.paused and "Продолжить" or "Пауза")
+    idleLabel.TextColor3 = app.idleError and C.red or C.muted
+    idleLabel.Text = not app.running and "Защита от простоя: включается вместе с автофармом"
+        or (app.paused and "Защита от простоя: пауза"
+        or (app.idleError and "Защита от простоя: недоступна · подробности в журнале"
+        or ("Защита от простоя: включена · сигналов активности: " .. app.idlePulses)))
 end
 local function saveLog()
     if not app.logDirty or type(writefile) ~= "function" then return end
@@ -665,6 +671,32 @@ connect(mini.Activated, function()
     root.Size = UDim2.fromOffset(W, app.collapsed and HEAD or H)
     mini.Text = app.collapsed and "+" or "−"
     place(root.AbsolutePosition.X, root.AbsolutePosition.Y)
+end)
+
+-- Game RPCs do not count as player input for Roblox's idle timeout.
+-- Send a complete right-click only on the idle event, away from game controls.
+-- Permissions depend on the executor; expose failures instead of claiming success.
+local lastIdleAttempt = -math.huge
+connect(player.Idled, function()
+    if app.closed or not app.running or app.paused or (context and context.client.mcBusy) then return end
+    local now = os.clock()
+    if now - lastIdleAttempt < 30 then return end
+    lastIdleAttempt = now
+    local ok, err = pcall(function()
+        local virtualUser = game:GetService("VirtualUser")
+        virtualUser:CaptureController()
+        virtualUser:ClickButton2(Vector2.new(0, 0))
+    end)
+    if ok then
+        app.idleError = nil
+        app.idlePulses = app.idlePulses + 1
+        note("Защита от простоя: отправлен сигнал активности (" .. app.idlePulses .. ").")
+    else
+        local message = tostring(err)
+        if app.idleError ~= message then note("Защита от простоя недоступна в supQ: " .. message) end
+        app.idleError = message
+    end
+    refresh()
 end)
 
 local nextTick, nextSave = 0, 0
