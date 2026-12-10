@@ -74,7 +74,8 @@ local function fail(message)
     app.paused = true
     app.armed = false
     app.generation = app.generation + 1
-    status("ПАУЗА · ОШИБКА", message, C.red)
+    local detail = tostring(message):match("^.-:%d+:%s*(.*)$") or tostring(message)
+    status("ПАУЗА · ОШИБКА", detail, C.red)
     note(message)
 end
 
@@ -186,18 +187,38 @@ local function validWork(t)
 end
 local function findRoot()
     assert(type(getgc) == "function", "supQ не предоставил getgc для доступа к клиенту.")
+    local hud = pg:FindFirstChild("MetroHUD")
+    local generation = app.generation
     local objects = getgc(true)
     assert(type(objects) == "table", "getgc вернул неожиданный результат.")
-    assert(#objects <= 500000, "Слишком много объектов клиента; перезапусти Roblox.")
-    local found
-    for _, object in ipairs(objects) do
+    local found, ambiguous, fallback, fallbackCount = nil, false, nil, 0
+    for i, object in ipairs(objects) do
+        if i % 20000 == 0 then
+            task.wait()
+            if app.closed or app.generation ~= generation then return nil, "Поиск клиента отменён." end
+        end
         if type(object) == "table" and validWork(rawget(object, "WK")) and not rawget(object, "spec") then
-            assert(not found or found == object, "Найдено несколько клиентов; перезайди в игру.")
-            found = object
+            local registry = rawget(object, "clickFns")
+            local live = false
+            if hud and type(registry) == "table" then
+                for control in pairs(registry) do
+                    if typeof(control) == "Instance" and control:IsDescendantOf(hud) then live = true; break end
+                end
+            elseif registry == nil then
+                -- Compatibility with clients that do not expose their button registry.
+                fallback, fallbackCount = object, fallbackCount + 1
+            end
+            if live then
+                if found and rawget(found, "WK") ~= rawget(object, "WK") then ambiguous = true end
+                found = object
+            end
         end
     end
-    assert(found, "Клиент проводника не найден. Открой «Работа → Проводник» и запусти снова.")
-    return found
+    if app.closed or app.generation ~= generation then return nil, "Поиск клиента отменён." end
+    if hud ~= pg:FindFirstChild("MetroHUD") then return nil, "Ожидаю завершение переключения карты." end
+    if not ambiguous and found then return found end
+    if not found and fallbackCount == 1 then return fallback end
+    return nil, "Ожидаю активный клиент новой карты."
 end
 local function getContext(client)
     local work = rawget(client, "WK")
@@ -212,7 +233,36 @@ local function getContext(client)
     end
     assert(city and profile, "Не найдены карта города или список построенных перегонов.")
     assert(#city.Stations <= 6000 and #city.Segments <= 18000, "Карта превышает поддерживаемый размер.")
-    return { client = client, work = work, city = city, profile = profile }
+    return { client = client, work = work, city = city, profile = profile, hud = pg:FindFirstChild("MetroHUD") }
+end
+
+local nextRootScan = 0
+local function resolveContext()
+    local hud = pg:FindFirstChild("MetroHUD")
+    if context and context.hud == hud and validWork(rawget(context.client, "WK")) then
+        return getContext(context.client)
+    end
+    if not hud and context and context.hud then return nil, "Ожидаю интерфейс новой карты." end
+    local now = os.clock()
+    if now < nextRootScan then return nil, "Ожидаю загрузку активной карты." end
+    nextRootScan = now + 1
+    local client, reason = findRoot()
+    nextRootScan = os.clock() + 1
+    if not client then return nil, reason end
+    return getContext(client)
+end
+local function adoptContext(refreshed)
+    if not context or refreshed.city.CITY ~= context.city.CITY or refreshed.work ~= context.work
+        or refreshed.hud ~= context.hud or refreshed.client ~= context.client or refreshed.profile ~= context.profile then
+        plan, infoDue, currentGuide = nil, 0, nil
+        lastGuideStart, countedTrip = -math.huge, nil
+        note("Активная карта: " .. refreshed.city.CITY)
+        app.due = {}
+        for _, setting in ipairs(settings) do
+            if setting.action or setting.key == "guide" then app.rowStatus[setting.key] = nil end
+        end
+    end
+    context = refreshed
 end
 
 local function routeFor(ctx, guide)
@@ -303,6 +353,7 @@ local function visible(object)
     return false
 end
 local function fillVisibleWords()
+    if not context or context.hud ~= pg:FindFirstChild("MetroHUD") then return end
     if pendingCheck then
         local check = pendingCheck
         if not app.armed or not app.features.words or app.generation ~= check.generation then
@@ -415,6 +466,7 @@ local popupButton, popupSeenAt
 local attemptedPopups = setmetatable({}, { __mode = "k" })
 local function closeCompletionPopup()
     if not app.armed or app.paused or not app.features.windows or not context then return end
+    if context.hud ~= pg:FindFirstChild("MetroHUD") then return end
     if pg:FindFirstChild("MacroCheck", true) then return end
     local hud = pg:FindFirstChild("MetroHUD")
     if not hud then return end
@@ -593,13 +645,10 @@ end
 
 local function step()
     local generation = app.generation
-    local refreshed = getContext(context.client)
-    if refreshed.city.CITY ~= context.city.CITY or refreshed.work ~= context.work then
-        plan, infoDue, currentGuide = nil, 0, nil
-        note("Смена города: " .. refreshed.city.CITY)
-        app.due = {}
-    end
-    context = refreshed
+    local refreshed, reason = resolveContext()
+    if not app.running or app.paused or app.generation ~= generation then return end
+    if not refreshed then status("ЗАГРУЗКА КАРТЫ", reason, C.amber); return end
+    adoptContext(refreshed)
     if context.client.spec then fail("Вернись на свою карту и нажми «Продолжить»."); return end
     if context.client.mcBusy then manualCheck(); return end
     local now = os.clock()
@@ -640,16 +689,28 @@ connect(startButton.Activated, function()
         status("ПАУЗА", "Новые действия не выполняются. Нажми «Продолжить».", C.amber)
         note("Пауза.")
     else
-        if app.busy then status("ОЖИДАНИЕ", "Предыдущий вызов клиента ещё выполняется.", C.amber); refresh(); return end
-        local ok, value = pcall(function() return getContext(context and context.client or findRoot()) end)
+        if app.busy or app.connecting then status("ОЖИДАНИЕ", "Предыдущий вызов клиента ещё выполняется.", C.amber); refresh(); return end
+        app.connecting = true
+        local generation = app.generation
+        status("ПОДКЛЮЧЕНИЕ", "Читаю данные активной карты.", C.blue)
+        refresh()
+        nextRootScan = 0
+        local ok, value, reason = pcall(resolveContext)
+        app.connecting = false
+        if app.closed or app.generation ~= generation then return end
         if not ok then fail(value); refresh(); return end
-        context = value
+        if value then adoptContext(value) end
         app.armed = true
-        if context.client.mcBusy then manualCheck(); refresh(); return end
+        if value and context.client.mcBusy then manualCheck(); refresh(); return end
         app.running, app.paused = true, false
         app.generation = app.generation + 1
-        status("АВТОФАРМ РАБОТАЕТ", "Подключён к текущему городу. Выполняю выбранные действия.", C.green)
-        note("Автофарм запущен: " .. context.city.CITY)
+        if value then
+            status("АВТОФАРМ РАБОТАЕТ", "Подключён к текущему городу. Выполняю выбранные действия.", C.green)
+            note("Автофарм запущен: " .. context.city.CITY)
+        else
+            status("ЗАГРУЗКА КАРТЫ", reason, C.amber)
+            note("Автофарм ожидает активную карту.")
+        end
     end
     refresh()
 end)
@@ -709,6 +770,7 @@ end)
 local lastIdleAttempt = -math.huge
 connect(player.Idled, function()
     if app.closed or not app.running or app.paused or (context and context.client.mcBusy) then return end
+    if not context or context.hud ~= pg:FindFirstChild("MetroHUD") then return end
     local now = os.clock()
     if now - lastIdleAttempt < 30 then return end
     lastIdleAttempt = now
