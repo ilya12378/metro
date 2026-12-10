@@ -115,7 +115,7 @@ local settings = {
     { key = "trains", title = "Прокачка поездов", desc = "Все линии до MAX", action = "fleetBulk", args = table.pack("max", nil) },
     { key = "guide", title = "Работа проводника", desc = "Маршрут → поездка → обычная выплата" },
     { key = "words", title = "Автопроверка", desc = "Три слова → подтверждение → продолжение" },
-    { key = "windows", title = "Закрывать уведомления", desc = "Окна о завершении линии · кнопка «Закрыть»" },
+    { key = "windows", title = "Закрывать уведомления", desc = "Завершение линии и звёзды · кнопка «Закрыть»" },
 }
 for i, setting in ipairs(settings) do
     local row = make("Frame", body, {
@@ -427,7 +427,12 @@ local function closeCompletionPopup()
             local completed = string.find(text, "— готово!", 1, true)
                 or string.find(text, "— complete!", 1, true)
                 or string.find(text, "— completed!", 1, true)
-            if completed then
+            local starTitle = text:gsub("—", "-")
+            local stars = string.match(starTitle, "line%s+%d+") and (
+                string.match(starTitle, ":%s*звёзд%s*%-%s*%d+!%s*$")
+                or string.match(starTitle, ":%s*звезд%s*%-%s*%d+!%s*$")
+                or string.match(starTitle, ":%s*stars%s*%-%s*%d+!%s*$"))
+            if completed or stars then
                 local ancestor = title.Parent
                 for _ = 1, 7 do
                     if not ancestor or ancestor == hud then break end
@@ -467,7 +472,7 @@ local function closeCompletionPopup()
     clickNative(target)
     app.popups = app.popups + 1
     app.rowStatus.windows = "Нажата «Закрыть» · окон: " .. app.popups
-    note("Закрыто уведомление о завершении линии.")
+    note("Закрыто уведомление о завершении линии или её звёздах.")
 end
 local function bulkResponseStatus(setting, code)
     if code == "err_build_bulk_none" then
